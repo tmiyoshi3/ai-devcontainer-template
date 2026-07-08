@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Oracle Sample App</title>
+    <style>
+        body { font-family: sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+        th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+        th { background: #2d4059; color: #fff; }
+        tr:nth-child(even) { background: #f5f5f5; }
+        .error { color: #c0392b; margin-top: 20px; }
+        .loading { color: #666; margin-top: 20px; }
+    </style>
+</head>
+<body>
+    <h1>Employees (from Oracle DB)</h1>
+    <div id="content"><p class="loading">Loading...</p></div>
+
+    <script>
+        fetch("/api/employees")
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
+            .then(rows => {
+                if (rows.length === 0) {
+                    document.getElementById("content").innerHTML = "<p>No data.</p>";
+                    return;
+                }
+                const header = Object.keys(rows[0]).map(k => `<th>${k}</th>`).join("");
+                const body = rows.map(r =>
+                    "<tr>" + Object.values(r).map(v => `<td>${v}</td>`).join("") + "</tr>"
+                ).join("");
+                document.getElementById("content").innerHTML =
+                    `<table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`;
+            })
+            .catch(err => {
+                document.getElementById("content").innerHTML =
+                    `<p class="error">Error: ${err.message}</p>`;
+            });
+    </script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Containerfile
+    ports:
+      - "3200:3200"
+    environment:
+      ORACLE_PASSWORD: oracle
+      ORACLE_CONNECT_STRING: oracle:1521/FREEPDB1
+    depends_on:
+      oracle:
+        condition: service_healthy
+
+  oracle:
+    image: docker.io/gvenzl/oracle-free:23-slim
+    ports:
+      - "11521:1521"
+    environment:
+      ORACLE_PASSWORD: oracle
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD-SHELL", "healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
+volumes:
+  oracle-data:
