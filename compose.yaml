@@ -14,10 +14,15 @@ services:
 
   oracle:
     image: docker.io/gvenzl/oracle-free:23-slim
+    pid: host
     ports:
       - "11521:1521"
     environment:
       ORACLE_PASSWORD: oracle
+    security_opt:
+      - seccomp=unconfined
+    cap_add:
+      - SYS_ADMIN
     volumes:
       - oracle-data:/opt/oracle/oradata
     healthcheck:
