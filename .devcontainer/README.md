@@ -60,14 +60,56 @@ podman-compose up -d
 ### なぜこの構成が必要か
 
 macOS上のPodman Desktop (podman machine) でDevContainerを起動し、その中でさらにPodmanを動かす
-「Podman-in-Podman」構成では、以下の4つの問題が発生する:
+「Podman-in-Podman」構成では、以下の問題が発生する:
 
-| エラー | 原因 | 解決策 |
-|--------|------|--------|
-| `newuidmap: write to uid_map failed: Operation not permitted` | newuidmapにsetuidビットがない | `chmod u+s` + `shadow-utils`の再インストール |
-| `newuidmap: write to uid_map failed: Invalid argument` | subuid/subgidの範囲が重複 | UID 10000開始の重複しない範囲を設定 |
-| `unlinkat: operation not permitted` | overlay-on-overlayがカーネルに拒否される | fuse-overlayfsを使用 |
-| `pasta failed: Failed to open() /dev/net/tun` | pastaが必要とする/dev/net/tunがない | slirp4netnsをデフォルトに変更 |
+#### 基本的な Podman-in-Podman の問題
+
+| エラー | 原因 | 解決策 | 設定場所 |
+|--------|------|--------|----------|
+| `newuidmap: write to uid_map failed: Operation not permitted` | newuidmapにsetuidビットがない | `chmod u+s` + `shadow-utils`の再インストール | Containerfile |
+| `newuidmap: write to uid_map failed: Invalid argument` | subuid/subgidの範囲が重複 | UID 10000開始の重複しない範囲を設定 | Containerfile |
+| `unlinkat: operation not permitted` | overlay-on-overlayがカーネルに拒否される | fuse-overlayfsを使用 | storage.conf |
+| `pasta failed: Failed to open() /dev/net/tun` | pastaが必要とする/dev/net/tunがない | slirp4netnsをデフォルトに変更 | Containerfile (containers.conf) |
+
+#### containers.conf の自動修正（Containerfile で実行）
+
+**すべてのプロジェクトで自動適用される設定**:
+
+```bash
+# Containerfile 24-29行目
+RUN sed -i \
+      -e '/\/proc:\/proc/d' \          # /proc:/proc を削除（Oracle対応）
+      -e '/^volumes = \[/d' \           # volumes = [ を削除（Oracle対応）
+      -e '/^\]/d' \                     # ] を削除（Oracle対応）
+      -e '/^default_sysctls = \[\]/a netns = "slirp4netns"\nutsns = "private"' \
+      /home/podman/.config/containers/containers.conf
+```
+
+この修正により、`/home/podman/.config/containers/containers.conf` は以下のようになる:
+
+```ini
+[containers]
+default_sysctls = []
+netns = "slirp4netns"    # Podman-in-Podman で必須
+utsns = "private"        # Oracle 対応（Oracleを使わない場合も害はない）
+```
+
+**なぜこの設定が必要か**:
+- `netns = "slirp4netns"`: `/dev/net/tun` なしでネットワークを動作させる（Podman-in-Podman必須）
+- `utsns = "private"`: 各コンテナに固有のホスト名を付与（Oracle等のDB接続に必要）
+- `/proc:/proc` の削除: 各コンテナに専用procfsをマウント（Oracle等のDB起動に必要）
+
+**注**: この設定はContainerfileで自動適用されるため、Oracle を使わないプロジェクトでも適用されます。Oracleを使わない場合は害はありませんが、不要な設定を避けたい場合は該当行を削除してください。
+
+#### Oracle Database 固有の追加問題
+
+上記の containers.conf 修正に加えて、Oracle Database Free 23c を内部コンテナで動かす場合は、さらに以下が必要:
+
+| エラー | 原因 | 解決策 | 設定場所 |
+|--------|------|--------|----------|
+| **procfs マウント失敗** | Podmanがセキュリティのため `/proc/acpi`, `/proc/kcore` 等にダミーtmpfsをマウント。カーネルはマスクされたprocfs上への新しいprocfsマウントを拒否 | `--security-opt=unmask=/proc/*` で `/proc` のマスクを解除 | devcontainer.json (runArgs) |
+
+**詳細**: [Oracle on rootless Podman-in-Podman調査レポート](../research/oracle-pip-investigation-report.md)
 
 ### ストレージドライバ
 
@@ -87,13 +129,86 @@ macOS上のPodman Desktop (podman machine) でDevContainerを起動し、その�
 
 ### devcontainer.json の runArgs
 
-| 引数 | 目的 |
-|------|------|
-| `--userns=keep-id:uid=1000,gid=1000` | ホストUIDとコンテナUIDを一致させワークスペースのパーミッションを維持 |
-| `--cap-add=SYS_ADMIN` | 内部Podmanがファイルシステムをマウントするために必要 |
-| `--device=/dev/fuse` | fuse-overlayfsが必要とするFUSEデバイスを提供 |
-| `--security-opt=label=disable` | SELinuxラベル分離を無効化 (マウント操作に必要) |
-| `--security-opt=seccomp=unconfined` | seccompフィルタを無効化 (mount, unshare等のsyscallに必要) |
+#### 基本構成（Podman-in-Podman に必須）
+
+```json
+"runArgs": [
+  "--device=/dev/fuse",
+  "--device=/dev/net/tun",
+  "--security-opt=label=disable",
+  "--cap-add=NET_ADMIN",
+  "--cap-add=SYS_ADMIN"
+]
+```
+
+| 引数 | 目的 | 必須度 |
+|------|------|--------|
+| `--device=/dev/fuse` | fuse-overlayfsが必要とするFUSEデバイスを提供 | 必須（ストレージドライバ） |
+| `--device=/dev/net/tun` | ネットワーク機能用（slirp4netns使用時は実際には不要だが互換性のため残存） | 推奨 |
+| `--security-opt=label=disable` | SELinuxラベル分離を無効化（マウント操作に必要） | 必須 |
+| `--cap-add=NET_ADMIN` | ネットワーク操作に必要 | 必須 |
+| `--cap-add=SYS_ADMIN` | 内部Podmanがファイルシステムをマウントするために必要 | 必須 |
+
+**重要**: `--privileged` は使用していません。必要最小限の権限のみを付与しています。
+
+#### Oracle Database 対応（オプション）
+
+Oracle Database Free 23c 等のデータベースを内部コンテナで動かす場合は、以下を**追加**:
+
+```json
+"runArgs": [
+  "--device=/dev/fuse",
+  "--device=/dev/net/tun",
+  "--security-opt=label=disable",
+  "--cap-add=NET_ADMIN",
+  "--cap-add=SYS_ADMIN",
+  "--security-opt=unmask=/proc/*"  // ← Oracle用に追加
+]
+```
+
+| 引数 | 目的 | 対象 |
+|------|------|------|
+| `--security-opt=unmask=/proc/*` | 内部コンテナが新しいprocfsをマウント可能にする | Oracle, PostgreSQL等のDB |
+
+**なぜ必要か**: 
+- Podmanはデフォルトでセキュリティのため `/proc/acpi`, `/proc/kcore`, `/proc/keys` 等にダミーtmpfsをマウント
+- このマスクがあると、カーネルが内部コンテナによる新しいprocfsのマウントを拒否
+- Oracle等のデータベースはprocfsの情報（`/proc/$$/stat` 等）にアクセスする必要がある
+
+この設定により、内部コンテナが独自のprocfsをマウントでき、PID namespaceを正しく分離したままデータベースを起動できます。
+
+**Oracleを使わない場合**: この行を削除してください。より厳格なセキュリティが維持されます。
+
+### devcontainer.json の forwardPorts
+
+```json
+"forwardPorts": [3200, 11521]
+```
+
+内部コンテナで起動したサービスのポートをホストに転送する設定です。
+
+**通常は自動検出される**: VS Code の Dev Containers 拡張機能は、コンテナ内でリッスンしているポートを自動検出し、ポートフォワーディングを提案します。
+
+**明示的な設定が必要な場合**:
+- 自動検出が不安定な場合（環境によって検出されたりされなかったりする）
+- 起動時に必ず転送したいポートがある場合
+- 特定のポートを常に同じ番号で転送したい場合
+
+このプロジェクトでは以下のポートを明示的に設定:
+- `3200`: Web アプリケーション（Node.js サーバー）
+- `11521`: Oracle Database リスナー
+
+**ポートの確認方法**:
+```bash
+# 内部コンテナで動作しているサービスのポートを確認
+podman port <コンテナ名>
+
+# 例: Oracle のポート確認
+podman port ai-devcontainer-template_oracle_1
+# 1521/tcp -> 0.0.0.0:11521
+```
+
+VS Code の「ポート」タブで転送状態を確認・管理できます。
 
 ## 別プロジェクトへの導入
 
@@ -126,7 +241,11 @@ storage.conf の `driver` を `"vfs"` に変更し、`[storage.options.overlay]`
 - プロジェクトディレクトリのみマウントされる
 - DevContainer内のPodmanはrootlessで動作
 - `podman-compose` で複数コンテナを起動してもすべてDevContainer内に閉じる
-- `--privileged`は使用せず、必要最小限のcapabilityのみ付与
+- **`--privileged` は使用せず、必要最小限の権限のみ付与**
+  - capability: `SYS_ADMIN`, `NET_ADMIN` のみ
+  - デバイス: `/dev/fuse`, `/dev/net/tun` のみ
+  - セキュリティオプション: SELinuxラベル分離の無効化、`/proc` マスクの解除のみ
+  - seccompフィルタは有効（`unconfined` にしない）
 
 ## 参考資料
 

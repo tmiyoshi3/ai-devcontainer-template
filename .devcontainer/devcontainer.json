@@ -5,12 +5,14 @@
   "remoteUser": "podman",
   "containerUser": "podman",
   "overrideCommand": false,
+  "forwardPorts": [3200, 11521],
   "runArgs": [
     "--device=/dev/fuse",
     "--device=/dev/net/tun",
     "--security-opt=label=disable",
     "--cap-add=NET_ADMIN",
-    "--cap-add=SYS_ADMIN"
+    "--cap-add=SYS_ADMIN",
+    "--security-opt=unmask=/proc/*"
   ],
   "mounts": [
     "source=${localEnv:HOME}/.config/gcloud,target=/home/podman/.config/gcloud-host,type=bind,readonly"
